@@ -1,0 +1,63 @@
+[Unit]
+Description=Rustagram – self-hosted Instagram download API
+Documentation=https://github.com/rustagram/rustagram
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=rustagram
+Group=rustagram
+WorkingDirectory=/opt/rustagram
+# The binary also reads this file via --env-file; EnvironmentFile makes the
+# same values visible to systemd and to any child processes.
+EnvironmentFile=/opt/rustagram/.env
+ExecStart=/opt/rustagram/rustagram serve --env-file /opt/rustagram/.env
+
+Restart=always
+RestartSec=2
+TimeoutStopSec=15
+
+# --- Sandboxing / hardening ------------------------------------------------
+NoNewPrivileges=true
+PrivateTmp=true
+# PrivateTmp gives the service a private /tmp. Chromium needs that writable
+# temp space (and HOME=/opt/rustagram must be writable or point at a tmpfs /
+# ReadWritePaths entry) for its profile and renderer files.
+PrivateDevices=true
+ProtectSystem=strict
+ProtectHome=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+LockPersonality=true
+
+# The service needs no Linux capabilities at all.
+CapabilityBoundingSet=
+AmbientCapabilities=
+
+# Chromium normally drops privileges via its SUID sandbox; inside a unit
+# without capabilities it is started with --no-sandbox. Do NOT enable
+# RestrictNamespaces=true here: it can break Chromium's namespace setup.
+Environment=HEADLESS_NO_SANDBOX=1
+
+# Memory and file-descriptor limits. Chromium renderer processes are the main
+# memory consumers (roughly 150–300 MB per concurrent headless job); raise
+# MemoryMax if you increase RUSTAGRAM_HEADLESS_MAX_CONCURRENCY significantly.
+MemoryMax=1G
+LimitNOFILE=8192
+
+# ProtectSystem=strict makes everything read-only except /dev, /proc, /sys and
+# PrivateTmp. If you configure COOKIE_FILE=/opt/rustagram/cookies.txt (or any
+# other path the service must write, e.g. updating cookies or a writable HOME
+# for Chromium), add it explicitly below – uncomment and adjust as needed:
+#
+# ReadWritePaths=/opt/rustagram/cookies.txt
+# ReadWritePaths=/opt/rustagram
+#
+# For example, with COOKIE_FILE set:
+#   ReadWritePaths=/opt/rustagram/cookies.txt
+
+[Install]
+WantedBy=multi-user.target

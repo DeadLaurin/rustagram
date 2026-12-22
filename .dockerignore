@@ -1,0 +1,25 @@
+# Build artifacts
+target/
+*.log
+
+# Local secrets and credentials
+.env
+.env.*
+!.env.example
+cookies.txt
+
+# VCS / editor noise
+.git
+.gitignore
+.idea/
+.vscode/
+.DS_Store
+
+# Not needed in the image build context
+tests/
+deploy/
+install.sh
+docker-compose.yml
+Dockerfile
+README.md
+LICENSE

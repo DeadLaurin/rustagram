@@ -1,0 +1,42 @@
+[package]
+name = "rustagram"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.80"
+description = "Self-hosted Instagram download API with a headless-browser fallback"
+license = "MIT"
+
+[lib]
+name = "rustagram"
+path = "src/lib.rs"
+
+[[bin]]
+name = "rustagram"
+path = "src/main.rs"
+
+[dependencies]
+axum = { version = "0.8", features = ["tokio", "http1", "json"] }
+bytes = "1"
+clap = { version = "4", features = ["derive"] }
+futures-util = "0.3"
+percent-encoding = "2"
+rand = "0.8"
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "gzip", "deflate", "cookies", "stream", "socks", "json"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["preserve_order"] }
+tempfile = "3"
+thiserror = "2"
+tokio = { version = "1", features = ["full"] }
+tokio-tungstenite = "0.24"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+url = "2"
+
+[dev-dependencies]
+http-body-util = "0.1"
+tower = { version = "0.5", features = ["util"] }
+
+[profile.release]
+opt-level = 2
+lto = "thin"
+strip = true

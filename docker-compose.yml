@@ -1,0 +1,47 @@
+services:
+  rustagram:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: rustagram:latest
+    container_name: rustagram
+    restart: unless-stopped
+
+    # Copy .env.example to .env and set at least API_KEYS (see `rustagram keygen`).
+    env_file:
+      - .env
+    environment:
+      HOST: 0.0.0.0
+      PORT: "3000"
+      # Chromium must run with --no-sandbox inside the container; the binary
+      # maps HEADLESS_NO_SANDBOX / RUSTAGRAM_HEADLESS_NO_SANDBOX to that flag.
+      HEADLESS_NO_SANDBOX: "1"
+      CHROME_PATH: /usr/bin/chromium
+      TMPDIR: /tmp
+
+    # NOTE: publishing 0.0.0.0:3000 exposes the API to your whole LAN.
+    # Anyone on the network who knows an API key can use your server (and your
+    # bandwidth / proxies / cookies). Bind to 127.0.0.1:3000:3000 if you only
+    # reach it through a reverse proxy or SSH tunnel, and keep API_KEYS strong.
+    ports:
+      - "0.0.0.0:3000:3000"
+
+    read_only: true
+    tmpfs:
+      # Chromium and request temp files need a writable /tmp.
+      - /tmp:size=256m,mode=1777
+      # Chromium also writes its profile/cache under $HOME; keep it in RAM.
+      - /home/rustagram:size=64m,mode=1777
+    # Chromium uses shared memory for renderer processes.
+    shm_size: 256m
+
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
