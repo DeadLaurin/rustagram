@@ -130,9 +130,10 @@ pub fn parse_cdn_expiry(url: &str) -> Option<i64> {
             if k != key {
                 continue;
             }
-            let candidate = i64::from_str_radix(&v, 16).ok()?;
-            if (1_000_000_000..4_000_000_000).contains(&candidate) {
-                return Some(candidate);
+            if let Ok(candidate) = i64::from_str_radix(&v, 16) {
+                if (1_000_000_000..4_000_000_000).contains(&candidate) {
+                    return Some(candidate);
+                }
             }
         }
     }
@@ -204,7 +205,10 @@ pub fn media_from_graphql(media: &Value, extractor_name: &str) -> (MediaInfo, bo
     let mut items: Vec<MediaItem> = Vec::new();
     let mut gated = false;
     for node in nodes {
-        let node_dims = node.get("dimensions").or(dimensions);
+        let node_dims = match node.get("dimensions") {
+            Some(value @ Value::Object(_)) => Some(value),
+            _ => dimensions,
+        };
         let width = node_dims
             .and_then(|d| d.get("width"))
             .and_then(Value::as_u64)

@@ -64,6 +64,9 @@ enum Commands {
         /// Return a still image when the post has no video.
         #[arg(long)]
         include_images: bool,
+        /// Force the headless Chromium path (diagnostic).
+        #[arg(long)]
+        headless: bool,
     },
     /// Check a running server's /health endpoint (exit 0 on 2xx).
     Healthcheck {
@@ -73,8 +76,14 @@ enum Commands {
 }
 
 fn configure_logging(level: &str) {
+    let level = level.to_ascii_lowercase();
+    // Keep our own log level, but never let noisy HTTP/TLS crates dump full
+    // signed CDN URLs or handshake details at debug level.
+    let directives = format!(
+        "{level},reqwest=warn,hyper=warn,hyper_util=warn,rustls=warn,tokio_tungstenite=warn,tungstenite=warn"
+    );
     let filter = EnvFilter::try_from_default_env()
-        .or_else(|_| EnvFilter::try_new(level))
+        .or_else(|_| EnvFilter::try_new(&directives))
         .unwrap_or_else(|_| EnvFilter::new("info"));
     let _ = tracing_subscriber::fmt()
         .with_env_filter(filter)
@@ -188,6 +197,7 @@ async fn cmd_resolve(
     env_file: String,
     log_level: Option<String>,
     include_images: bool,
+    force_headless: bool,
 ) -> ExitCode {
     let mut settings = match load_settings(Some(Path::new(&env_file)), false) {
         Ok(settings) => settings,
@@ -200,7 +210,7 @@ async fn cmd_resolve(
         settings.log_level = level.to_ascii_lowercase();
     }
     configure_logging(&settings.log_level);
-    let state = match AppState::new(settings) {
+    let state = match AppState::new(settings.clone()) {
         Ok(state) => state,
         Err(err) => {
             eprintln!("could not initialise Rustagram: {err}");
@@ -209,7 +219,24 @@ async fn cmd_resolve(
     };
     let result = async {
         let target = parse_target(&url)?;
-        let mut info = state.extractor.extract(&target).await?;
+        let mut info = if force_headless {
+            let browser = rustagram::headless::HeadlessBrowser::new(settings);
+            let cookies: Vec<(String, String)> = state
+                .fetcher
+                .session_cookies("https://www.instagram.com/")
+                .into_iter()
+                .collect();
+            browser
+                .extract(&target, &cookies)
+                .await?
+                .ok_or_else(|| {
+                    ApiError::private(
+                        "Headless Chromium found no playable video (is Chromium installed?).",
+                    )
+                })?
+        } else {
+            state.extractor.extract(&target).await?
+        };
         info.shortcode = target.shortcode.clone();
         if info.media_id.is_empty() {
             info.media_id = target.media_id;
@@ -275,7 +302,8 @@ async fn main() -> ExitCode {
             env_file,
             log_level,
             include_images,
-        }) => cmd_resolve(url, env_file, log_level, include_images).await,
+            headless,
+        }) => cmd_resolve(url, env_file, log_level, include_images, headless).await,
         Some(Commands::Healthcheck { url }) => cmd_healthcheck(url).await,
     }
 }

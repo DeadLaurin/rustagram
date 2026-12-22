@@ -29,6 +29,7 @@ const WS_REQUEST_TIMEOUT: Duration = Duration::from_secs(15);
 const WS_SEND_TIMEOUT: Duration = Duration::from_secs(5);
 const MAX_CANDIDATES: usize = 32;
 
+#[cfg(not(target_os = "macos"))]
 const PATH_BROWSER_NAMES: &[&str] = &[
     "chromium",
     "chromium-browser",
@@ -38,11 +39,8 @@ const PATH_BROWSER_NAMES: &[&str] = &[
     "brave-browser",
 ];
 
+#[cfg(not(target_os = "macos"))]
 const COMMON_BROWSER_PATHS: &[&str] = &[
-    "/Applications/Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing",
-    "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
-    "/Applications/Brave Browser.app/Contents/MacOS/Brave Browser",
-    "/Applications/Chromium.app/Contents/MacOS/Chromium",
     "/usr/bin/chromium",
     "/usr/bin/chromium-browser",
     "/usr/bin/google-chrome",
@@ -181,6 +179,22 @@ impl HeadlessBrowser {
             }
         };
 
+        // Prefer the progressive media object parsed from the embed page's
+        // `contextJSON` when present: it carries audio, dimensions, caption and
+        // a signed URL, unlike the video-only DASH stream the web player uses.
+        if let Some(mut info) = state.embed_info.clone() {
+            if info.has_video() {
+                if info.shortcode.is_empty() {
+                    info.shortcode = target.shortcode.clone();
+                }
+                if info.media_id.is_empty() {
+                    info.media_id = target.media_id.clone();
+                }
+                info.extractor = "headless".into();
+                return Ok(Some(info));
+            }
+        }
+
         if state.candidates.is_empty() {
             tracing::debug!(
                 "headless: no video candidate found for {}",
@@ -318,11 +332,10 @@ impl HeadlessBrowser {
             let params = json!({
                 "name": name,
                 "value": value,
-                "url": "https://www.instagram.com/",
                 "domain": ".instagram.com",
                 "path": "/",
                 "secure": true,
-                "httpOnly": true
+                "httpOnly": false
             });
             if let Err(err) = client
                 .request("Network.setCookie", params, sid, &mut state)
@@ -337,6 +350,48 @@ impl HeadlessBrowser {
             }
         }
 
+        // Phase 1: the public embed page. Its SSR `contextJSON` still carries
+        // the progressive (audio + video) MP4 URL, which is what we want.
+        let embed = embed_url(target);
+        client
+            .request(
+                "Page.navigate",
+                json!({ "url": embed }),
+                sid,
+                &mut state,
+            )
+            .await
+            .map_err(|err| err.to_string())?;
+
+        let embed_budget = (total_timeout.mul_f64(0.45))
+            .min(Duration::from_secs(8))
+            .max(Duration::from_secs(2))
+            .min(total_timeout.saturating_sub(Duration::from_millis(150)));
+        if let Err(err) = poll_for_candidate(
+            client,
+            &session_id,
+            &mut state,
+            embed_budget,
+            false,
+        )
+        .await
+        {
+            tracing::debug!("headless: embed polling ended with error: {err}");
+        }
+        if state
+            .embed_info
+            .as_ref()
+            .map(|info| info.has_video())
+            .unwrap_or(false)
+        {
+            return Ok(state);
+        }
+
+        // Phase 2: the real permalink, where a web player can still expose a
+        // video URL via network traffic / DOM even if the embed was gated.
+        let remaining = total_timeout
+            .saturating_sub(embed_budget)
+            .max(Duration::from_millis(500));
         let permalink = permalink_url(target);
         client
             .request(
@@ -347,14 +402,16 @@ impl HeadlessBrowser {
             )
             .await
             .map_err(|err| err.to_string())?;
-
-        let poll_budget = total_timeout
-            .saturating_sub(Duration::from_millis(100))
-            .max(Duration::from_millis(50));
-        if let Err(err) =
-            poll_for_candidate(client, &session_id, &mut state, poll_budget).await
+        if let Err(err) = poll_for_candidate(
+            client,
+            &session_id,
+            &mut state,
+            remaining,
+            true,
+        )
+        .await
         {
-            tracing::debug!("headless: polling ended with error: {err}");
+            tracing::debug!("headless: permalink polling ended with error: {err}");
         }
 
         Ok(state)
@@ -373,24 +430,35 @@ pub fn detect_browser(settings: &Settings) -> Option<String> {
         }
     }
 
-    if let Some(path_var) = std::env::var_os("PATH") {
-        for name in PATH_BROWSER_NAMES {
-            for dir in std::env::split_paths(&path_var) {
-                let candidate = dir.join(name);
-                if is_executable_file(&candidate) {
-                    return Some(candidate.to_string_lossy().into_owned());
+    // On macOS we never auto-launch a Chromium-family browser found on the
+    // machine. Set CHROME_PATH explicitly if you really want the fallback
+    // there; Linux servers get automatic detection.
+    #[cfg(target_os = "macos")]
+    {
+        return None;
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    {
+        if let Some(path_var) = std::env::var_os("PATH") {
+            for name in PATH_BROWSER_NAMES {
+                for dir in std::env::split_paths(&path_var) {
+                    let candidate = dir.join(name);
+                    if is_executable_file(&candidate) {
+                        return Some(candidate.to_string_lossy().into_owned());
+                    }
                 }
             }
         }
-    }
 
-    for candidate in COMMON_BROWSER_PATHS {
-        if is_executable_file(Path::new(candidate)) {
-            return Some((*candidate).to_string());
+        for candidate in COMMON_BROWSER_PATHS {
+            if is_executable_file(Path::new(candidate)) {
+                return Some((*candidate).to_string());
+            }
         }
-    }
 
-    None
+        None
+    }
 }
 
 fn is_executable_file(path: &Path) -> bool {
@@ -520,6 +588,7 @@ async fn wait_for_devtools_port(process: &mut BrowserProcess) -> Result<String, 
 #[derive(Debug, Default)]
 struct CaptureState {
     candidates: Vec<Candidate>,
+    embed_info: Option<MediaInfo>,
     uploader: Option<String>,
     thumbnail: Option<String>,
     width: Option<u32>,
@@ -808,23 +877,16 @@ async fn poll_for_candidate(
     session_id: &str,
     state: &mut CaptureState,
     poll_budget: Duration,
+    stop_on_candidates: bool,
 ) -> Result<(), CdpError> {
     let started = Instant::now();
     let mut last_html: Option<Instant> = None;
 
     loop {
-        match evaluate_page_snapshot(client, session_id, state).await {
-            Ok(()) => {}
-            Err(CdpError::Protocol(message)) => {
-                tracing::trace!("headless: Runtime.evaluate protocol error: {message}");
-            }
-            Err(err) => return Err(err),
-        }
-
         let html_due = last_html
             .map(|at| at.elapsed() >= Duration::from_secs(1))
             .unwrap_or(true);
-        if html_due && (last_html.is_none() || state.candidates.is_empty()) {
+        if html_due {
             match fetch_page_html(client, session_id, state).await {
                 Ok(()) => last_html = Some(Instant::now()),
                 Err(CdpError::Protocol(message)) => {
@@ -835,7 +897,23 @@ async fn poll_for_candidate(
             }
         }
 
-        if !state.candidates.is_empty() {
+        match evaluate_page_snapshot(client, session_id, state).await {
+            Ok(()) => {}
+            Err(CdpError::Protocol(message)) => {
+                tracing::trace!("headless: Runtime.evaluate protocol error: {message}");
+            }
+            Err(err) => return Err(err),
+        }
+
+        if state
+            .embed_info
+            .as_ref()
+            .map(|info| info.has_video())
+            .unwrap_or(false)
+        {
+            break;
+        }
+        if stop_on_candidates && !state.candidates.is_empty() {
             break;
         }
         let elapsed = started.elapsed();
@@ -912,6 +990,21 @@ fn positive_dimension(value: f64) -> Option<u32> {
 fn process_html(html: &str, state: &mut CaptureState) {
     if html.is_empty() {
         return;
+    }
+    // The embed page ships the full media object as a (often double-encoded)
+    // JSON string. Reuse the browserless parser so we get the progressive MP4
+    // with audio, plus caption/duration/dimensions.
+    let outcome = crate::extractor::parse_embed_html(html, "headless");
+    if let Some(info) = outcome.info {
+        if info.has_video()
+            && state
+                .embed_info
+                .as_ref()
+                .map(|existing| !existing.has_video())
+                .unwrap_or(true)
+        {
+            state.embed_info = Some(info);
+        }
     }
     for url in extract_json_field_strings(html, VIDEO_JSON_KEYS) {
         add_candidate(state, &url, true, true);
@@ -1085,13 +1178,47 @@ fn looks_like_video_url(raw_url: &str, mime: Option<&str>) -> bool {
     false
 }
 
+/// Remove browser-appended byte-range query params. Instagram's CDN uses
+/// `bytestart`/`byteend` for a specific Range request; leaving them on would
+/// download only a tiny `sidx`/fragment instead of the whole file.
+fn strip_range_params(raw_url: &str) -> String {
+    let (without_fragment, fragment) = match raw_url.split_once('#') {
+        Some((before, after)) => (before, Some(after)),
+        None => (raw_url, None),
+    };
+    let Some((prefix, query)) = without_fragment.split_once('?') else {
+        return raw_url.to_string();
+    };
+    let kept: Vec<&str> = query
+        .split('&')
+        .filter(|pair| {
+            let key = pair.split('=').next().unwrap_or("");
+            !key.eq_ignore_ascii_case("bytestart") && !key.eq_ignore_ascii_case("byteend")
+        })
+        .collect();
+    let mut out = if kept.is_empty() {
+        prefix.to_string()
+    } else {
+        format!("{prefix}?{}", kept.join("&"))
+    };
+    if let Some(fragment) = fragment {
+        out.push('#');
+        out.push_str(fragment);
+    }
+    out
+}
+
 fn add_candidate(
     state: &mut CaptureState,
     raw_url: &str,
     observed_video: bool,
     trusted_video: bool,
 ) {
-    let url = clean_candidate_url(raw_url);
+    let cleaned = clean_candidate_url(raw_url);
+    if cleaned.is_empty() {
+        return;
+    }
+    let url = strip_range_params(&cleaned);
     if url.is_empty() {
         return;
     }
@@ -1133,6 +1260,13 @@ fn permalink_url(target: &Target) -> String {
         _ => "p",
     };
     format!("https://www.instagram.com/{path}/{}/", target.shortcode)
+}
+
+fn embed_url(target: &Target) -> String {
+    format!(
+        "https://www.instagram.com/p/{}/embed/",
+        target.shortcode
+    )
 }
 
 fn build_media_info(target: &Target, state: &CaptureState, url: String) -> MediaInfo {
@@ -1196,11 +1330,14 @@ async fn select_usable_candidate(state: &CaptureState) -> Option<String> {
 
     let probe_client = reqwest::Client::builder()
         .timeout(Duration::from_secs(10))
-        .redirect(reqwest::redirect::Policy::limited(5))
+        .redirect(reqwest::redirect::Policy::none())
         .build()
         .ok();
 
     for candidate in ordered {
+        if !crate::safety::is_allowed_media_url(&candidate.url) {
+            continue;
+        }
         let outcome = match &probe_client {
             Some(client) => probe_video_url(client, &candidate.url).await,
             None => ProbeOutcome::Inconclusive,
@@ -1319,6 +1456,40 @@ mod tests {
     }
 
     #[test]
+    fn strips_browser_range_params_from_candidates() {
+        assert_eq!(
+            strip_range_params(
+                "https://scontent.cdninstagram.com/v/a.mp4?oe=1&bytestart=818&byteend=921&oh=2"
+            ),
+            "https://scontent.cdninstagram.com/v/a.mp4?oe=1&oh=2"
+        );
+        let mut state = CaptureState::default();
+        add_candidate(
+            &mut state,
+            "https://scontent.cdninstagram.com/v/a.mp4?oe=1&bytestart=10&byteend=20",
+            true,
+            true,
+        );
+        assert_eq!(
+            state.candidates[0].url,
+            "https://scontent.cdninstagram.com/v/a.mp4?oe=1"
+        );
+    }
+
+    #[test]
+    fn process_html_extracts_progressive_embed_video() {
+        let mut state = CaptureState::default();
+        process_html(include_str!("../tests/fixtures/embed_reel.html"), &mut state);
+        let info = state.embed_info.expect("embed info");
+        assert_eq!(info.uploader, "yuumi_cat9");
+        assert!(info.has_video());
+        let video = info.best_video().unwrap();
+        assert!(video.url.contains(".mp4"));
+        assert_eq!(video.width, Some(640));
+        assert_eq!(video.height, Some(1136));
+    }
+
+    #[test]
     fn candidate_collection_filters_images_and_promotes_observed() {
         let mut state = CaptureState::default();
         add_candidate(
@@ -1423,5 +1594,13 @@ mod tests {
         let path_string = path.to_string_lossy().into_owned();
         settings.chrome_path = Some(path_string.clone());
         assert_ne!(detect_browser(&settings), Some(path_string));
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn macos_does_not_auto_detect_browsers() {
+        let mut settings = Settings::default();
+        settings.chrome_path = None;
+        assert_eq!(detect_browser(&settings), None);
     }
 }

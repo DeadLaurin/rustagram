@@ -25,7 +25,6 @@ use crate::media::MediaInfo;
 use crate::proxy::open_media_stream;
 use crate::ratelimit::RateLimiter;
 use crate::safety::media_filename;
-use crate::shortcodes::parse_target;
 use crate::ui::render_console;
 use crate::VERSION;
 
@@ -162,7 +161,7 @@ fn authorize(
 // --------------------------------------------------------------------------
 
 async fn resolve(state: &AppState, url: &str) -> Result<MediaInfo, ApiError> {
-    let target = parse_target(url)?;
+    let target = crate::shortcodes::parse_target(url)?;
     if let Some(mut cached) = state.cache.get(&target.shortcode) {
         cached.shortcode = target.shortcode;
         return Ok(cached);
@@ -419,10 +418,11 @@ async fn download_post(
             "Request body is not valid JSON with a 'url' field.",
         ));
     };
-    let include_images = payload
-        .get("include_images")
-        .and_then(Value::as_bool)
-        .unwrap_or(false);
+    let include_images = match payload.get("include_images") {
+        Some(Value::Bool(value)) => *value,
+        Some(Value::String(value)) => boolish(Some(value)),
+        _ => false,
+    };
     let info = resolve(&state, url).await?;
     let body = build_payload(&state, &info, &base_url(&headers), include_images)?;
     Ok(json_response(StatusCode::OK, body, &info))
@@ -579,8 +579,3 @@ async fn not_found_route() -> ApiError {
     ApiError::not_found("Route not found.")
 }
 
-// Keep the parse_target import reachable for downstream users of the module.
-#[allow(dead_code)]
-fn _parse_target_is_used(value: &str) -> Result<crate::shortcodes::Target, ApiError> {
-    parse_target(value)
-}

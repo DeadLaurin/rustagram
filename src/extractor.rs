@@ -10,7 +10,6 @@
 //! video), a headless Chromium fallback loads the real permalink and captures
 //! the media URL from the browser's network traffic and DOM.
 
-use std::collections::HashMap;
 use std::sync::Arc;
 
 use serde::Deserialize;
@@ -20,9 +19,7 @@ use crate::config::Settings;
 use crate::errors::ApiError;
 use crate::headless::HeadlessBrowser;
 use crate::http::{headers_from_pairs, Fetcher, ProxyMode};
-use crate::media::{
-    earliest_expiry, media_from_graphql, parse_media_api_item, MediaInfo, MediaItem, VIDEO,
-};
+use crate::media::{media_from_graphql, parse_media_api_item, MediaInfo};
 use crate::shortcodes::Target;
 use crate::useragents::{api_headers, embed_headers};
 
@@ -193,11 +190,12 @@ impl Extractor {
         }
 
         if let Some(candidate) = &info {
-            if !candidate.items.is_empty()
-                && (candidate.has_video()
-                    || !matches!(candidate.kind.as_str(), "reel" | "video" | "tv"))
-            {
-                return Ok(candidate.clone());
+            if !candidate.items.is_empty() {
+                let looks_like_video = matches!(target.kind.as_str(), "reel" | "reels" | "tv")
+                    || matches!(candidate.kind.as_str(), "reel" | "video" | "tv");
+                if candidate.has_video() || !looks_like_video {
+                    return Ok(candidate.clone());
+                }
             }
         }
 
@@ -290,7 +288,7 @@ impl Extractor {
                         continue;
                     };
                     fill_target(&mut info, target);
-                    if !info.items.is_empty() {
+                    if !info.items.is_empty() && (info.has_video() || !outcome.gated) {
                         return Ok((Some(info), gated_info));
                     }
                     if outcome.gated {
@@ -566,20 +564,3 @@ fn extract_lsd_token(html: &str) -> Option<String> {
     None
 }
 
-/// Small helper for tests / callers that want a video item shape from a URL.
-#[allow(dead_code)]
-pub fn video_item(url: &str, width: Option<u32>, height: Option<u32>) -> MediaItem {
-    let item = MediaItem {
-        kind: VIDEO.into(),
-        format: "mp4".into(),
-        url: url.to_string(),
-        width,
-        height,
-        has_audio: true,
-    };
-    let _ = earliest_expiry(std::slice::from_ref(&item));
-    item
-}
-
-#[allow(dead_code)]
-fn _keep_imports_used(_: HashMap<String, String>) {}

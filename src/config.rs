@@ -97,8 +97,11 @@ impl Settings {
         if self.port == 0 {
             return Err("PORT must be 1-65535".into());
         }
-        if self.rate_limit_per_min > 0 && self.max_concurrency < 1 {
+        if self.max_concurrency < 1 {
             return Err("RUSTAGRAM_MAX_CONCURRENCY must be >= 1".into());
+        }
+        if self.headless_max_concurrency < 1 {
+            return Err("RUSTAGRAM_HEADLESS_MAX_CONCURRENCY must be >= 1".into());
         }
         if self.request_timeout <= 0.0 {
             return Err("RUSTAGRAM_REQUEST_TIMEOUT must be > 0".into());

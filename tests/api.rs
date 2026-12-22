@@ -11,6 +11,7 @@ use tower::ServiceExt;
 
 use rustagram::api::{create_router, AppState};
 use rustagram::config::Settings;
+use rustagram::errors::ApiError;
 use rustagram::media::{MediaInfo, MediaItem};
 
 const TEST_KEY: &str = "test-secret-key";
@@ -44,7 +45,13 @@ fn video_info() -> MediaInfo {
             has_audio: true,
         }],
         extractor: "embed".into(),
-        expires_at: Some(0x6AAF77DF),
+        expires_at: Some(
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_secs() as i64
+                + 3600,
+        ),
         cached: false,
     }
 }
@@ -87,7 +94,13 @@ async fn body_json(response: axum::response::Response) -> Value {
 }
 
 fn get_req(uri: &str, headers: &[(&str, &str)]) -> Request<Body> {
-    let mut builder = Request::builder().method("GET").uri(uri).header("host", "testserver");
+    let mut builder = Request::builder().method("GET").uri(uri);
+    if !headers
+        .iter()
+        .any(|(name, _)| name.eq_ignore_ascii_case("host"))
+    {
+        builder = builder.header("host", "testserver");
+    }
     for (name, value) in headers {
         builder = builder.header(*name, *value);
     }
@@ -463,6 +476,30 @@ async fn ui_embeds_key_only_for_loopback_requests() {
     let bytes = remote.into_body().collect().await.unwrap().to_bytes();
     let html = String::from_utf8(bytes.to_vec()).unwrap();
     assert!(!html.contains(TEST_KEY));
+}
+
+use axum::response::IntoResponse;
+
+#[tokio::test]
+async fn typed_errors_map_to_uniform_bodies() {
+    let cases: Vec<(ApiError, StatusCode, &str)> = vec![
+        (ApiError::not_found("gone"), StatusCode::NOT_FOUND, "not_found"),
+        (ApiError::private("nope"), StatusCode::FORBIDDEN, "private"),
+        (ApiError::blocked("walled"), StatusCode::SERVICE_UNAVAILABLE, "blocked"),
+        (ApiError::upstream("bad"), StatusCode::BAD_GATEWAY, "upstream"),
+        (ApiError::rate_limited("slow", Some(3.0)), StatusCode::TOO_MANY_REQUESTS, "rate_limited"),
+        (ApiError::media_expired("old"), StatusCode::GONE, "media_expired"),
+        (ApiError::unauthorized(), StatusCode::UNAUTHORIZED, "unauthorized"),
+        (ApiError::invalid_url("bad"), StatusCode::BAD_REQUEST, "invalid_url"),
+    ];
+    for (error, status, code) in cases {
+        let response = error.into_response();
+        assert_eq!(response.status(), status);
+        let body = body_json(response).await;
+        assert_eq!(body["status"], "error");
+        assert_eq!(body["error"], code);
+        assert!(body["message"].as_str().unwrap().len() > 0);
+    }
 }
 
 #[tokio::test]
