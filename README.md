@@ -20,9 +20,9 @@ Built for a Linux headless server, an iPhone Shortcut, and other apps:
 - **Stable file endpoints** — `/api/stream` (Range-aware, for `<video>`) and
   `/api/file` (attachment download, iOS Shortcut friendly) proxy the signed
   CDN URL so links never go stale.
-- **Safe by default** — API-key auth, per-key rate limiting, typed errors,
-  in-memory TTL/LRU cache, SSRF-locked CDN proxy, proxy rotation and optional
-  Netscape `cookies.txt`.
+- **Safe by default** — API-key auth, optional password login for the web UI,
+  per-key rate limiting, typed errors, in-memory TTL/LRU cache, SSRF-locked CDN
+  proxy, proxy rotation and optional Netscape `cookies.txt`.
 - **Minimal mobile web UI** at `/ui` — paste a link, watch it play, download it.
 - **One binary + Docker image** with Chromium included for the fallback.
 
@@ -88,9 +88,11 @@ throwaway browser session raises coverage for gated posts.
 cp .env.example .env
 KEY=$(openssl rand -hex 32)                 # or: rustagram keygen --plain
 sed -i "s|^API_KEYS=.*|API_KEYS=$KEY|" .env # or edit .env by hand
+# Optional but recommended for the browser UI / phone: set a login password too
+echo 'RUSTAGRAM_PASSWORD=choose-a-long-password' >> .env
 
 docker compose up -d --build
-# -> http://127.0.0.1:3000/ui
+# -> http://127.0.0.1:3000/ui  (login page if RUSTAGRAM_PASSWORD is set)
 ```
 
 `API_KEYS` is intentionally empty in `.env.example`: copying it and starting
@@ -135,9 +137,11 @@ cp .env.example .env
 
 ## API
 
-Every `/api/*` route needs a key, sent as `x-api-key`, `Authorization: Bearer
-<key>`, or `?key=<key>` (the query form exists for `<video>` tags and iOS
-Shortcuts, which cannot set headers).
+Every `/api/*` route needs a credential, sent as `x-api-key`,
+`Authorization: Bearer <key>`, or `?key=<key>` (the query form exists for
+`<video>` tags and iOS Shortcuts, which cannot set headers). The credential can
+be an API key, or — when password protection is enabled — the password itself,
+or a browser login session cookie.
 
 ```bash
 curl -X POST http://127.0.0.1:3000/api/download \
@@ -222,6 +226,30 @@ may add a `detail` object).
 
 ---
 
+## Password protection
+
+Set `RUSTAGRAM_PASSWORD` to require a login for the web UI and stop random
+visitors from using the service:
+
+- `GET /ui` and `/` redirect unauthenticated browsers to `/login`.
+- `POST /login` checks the password in constant time (with a per-IP attempt
+  rate limit), sets an `HttpOnly; SameSite=Lax` session cookie (30-day sliding
+  expiry, `Secure` when HTTPS is detected via `X-Forwarded-Proto` or
+  `CF-Visitor`), and redirects to `/ui`.
+- `GET /logout` revokes the session and clears the cookie.
+- `/api/*` accepts a valid session cookie, an API key (header or `?key=`), or
+  the password itself as `?key=` / `x-api-key` — so an iOS Shortcut can simply
+  use `?key=YOUR_PASSWORD` without extra headers.
+- `/health` stays open so Docker/Cloudflare readiness checks keep working; it
+  contains no secrets or media.
+- With `RUSTAGRAM_PASSWORD` set, `API_KEYS` may be left empty; otherwise both
+  can be configured together.
+
+Sessions are stored in memory, so restarting the process logs everyone out.
+`RUSTAGRAM_SESSION_TTL_SECONDS` controls the sliding lifetime (default 30 days).
+
+---
+
 ## iOS Shortcut
 
 The Share Sheet-friendly endpoint is `/api/file` (or its alias `/api/shortcut`).
@@ -242,7 +270,8 @@ It resolves the shared link and returns the actual MP4 as an attachment.
    so the result is a single URL. (Use `/api/shortcut` instead of `/api/file`
    if you prefer.)
 5. Add **Get Contents of URL** with that Text/URL as the URL, method **GET**.
-   You can send `x-api-key` as a header instead of `key=` if you prefer.
+   Use an API key from `API_KEYS`, or the `RUSTAGRAM_PASSWORD` value, as the
+   `key=`. You can send `x-api-key` as a header instead of `key=` if you prefer.
 6. Add **Save to Photo Album** (input: **Contents of URL**) for reels, or
    **Quick Look** to preview first. For photo posts use
    `/api/file?include_images=1&...` and save to the photo library.
@@ -278,8 +307,10 @@ existing iDLapi deployments can migrate easily.
 
 | Variable | Default | Description |
 |---|---|---|
-| `API_KEYS` | *(required)* | Comma-separated accepted keys |
-| `RUSTAGRAM_ALLOW_ANONYMOUS` | `0` | Run without keys. Refuses to start without one of these two |
+| `API_KEYS` | *(empty)* | Comma-separated accepted API keys. Required unless `RUSTAGRAM_PASSWORD` or anonymous mode is set |
+| `RUSTAGRAM_PASSWORD` | *(empty)* | Enable password login for UI/root; also accepted as an API credential (`?key=` / `x-api-key`) |
+| `RUSTAGRAM_SESSION_TTL_SECONDS` | `2592000` | Sliding lifetime of browser login sessions (minimum 60) |
+| `RUSTAGRAM_ALLOW_ANONYMOUS` | `0` | Run without auth. Refuses to start without a key or password otherwise |
 | `HOST` / `PORT` | `127.0.0.1` / `3000` | Bind address. Docker sets `0.0.0.0` |
 | `CACHE_TTL_SECONDS` | `1800` | How long resolved URLs are cached (never past the CDN expiry) |
 | `RUSTAGRAM_CACHE_MAX_ENTRIES` | `2048` | LRU bound on the in-memory cache |
@@ -361,6 +392,55 @@ curl -s -H 'x-api-key: devkey' \
 - Linux Debian/Ubuntu: `sudo apt-get install -y chromium fonts-liberation`
 - The binary embeds the UI and static assets; no runtime files are needed
   besides the binary, `.env`, and optionally `cookies.txt`.
+
+---
+
+## Single binary & releases
+
+Rustagram compiles to **one self-contained binary** with the web UI embedded
+and TLS provided by rustls (no OpenSSL/system libraries). The GitHub Releases
+workflow builds static Linux binaries:
+
+- `rustagram-linux-x86_64` — static musl build, runs on any x86_64 Linux server
+- `rustagram-linux-aarch64` — static musl build for ARM64 servers
+
+Download from the repository's **Releases** page (or push a `v*` tag /
+run the `Release` workflow), then:
+
+```bash
+chmod +x rustagram-linux-x86_64
+API_KEYS=$(./rustagram-linux-x86_64 keygen --plain) \
+RUSTAGRAM_PASSWORD='choose-a-long-password' \
+HOST=0.0.0.0 PORT=3000 ./rustagram-linux-x86_64 serve --env-file .env
+```
+
+The binary alone is enough for the browserless extractor and the web UI. For
+the **headless browser fallback** on a server, install Chromium
+(`apt-get install chromium fonts-liberation`) or use the Docker image, which
+bundles Chromium. On macOS the fallback is opt-in via `CHROME_PATH`.
+
+---
+
+## Cloudflare deployment
+
+A plain Cloudflare Worker cannot run this service (native binary + headless
+Chromium), but **Cloudflare Containers** can run the included Docker image.
+The repository ships with `wrangler.jsonc` and `cloudflare/worker.js`; see
+[`cloudflare/README.md`](cloudflare/README.md) for the full steps. In short
+(requires Workers Paid plan and Docker running locally):
+
+```bash
+npm install
+npx wrangler login
+npx wrangler secret put RUSTAGRAM_PASSWORD
+npx wrangler secret put API_KEYS        # optional
+npx wrangler deploy
+```
+
+Your app's password protection is enforced inside the container. If you do not
+need Cloudflare-hosted compute, a cheaper option is running the single binary
+on a VPS and exposing it with Cloudflare Tunnel (`cloudflared tunnel --url
+http://127.0.0.1:3000`).
 
 ---
 

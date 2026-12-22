@@ -1,0 +1,14 @@
+{
+  "name": "rustagram-cloudflare",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "cf:dev": "wrangler dev",
+    "cf:deploy": "wrangler deploy",
+    "cf:check": "wrangler deploy --dry-run",
+    "cf:secret": "wrangler secret put"
+  },
+  "devDependencies": {
+    "wrangler": "4.177.0"
+  }
+}

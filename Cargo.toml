@@ -15,7 +15,7 @@ name = "rustagram"
 path = "src/main.rs"
 
 [dependencies]
-axum = { version = "0.8", features = ["tokio", "http1", "json"] }
+axum = { version = "0.8", features = ["tokio", "http1", "json", "form"] }
 bytes = "1"
 clap = { version = "4", features = ["derive"] }
 futures-util = "0.3"

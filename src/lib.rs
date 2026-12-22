@@ -5,6 +5,7 @@
 //! real post and captures the media URL, so real links still resolve.
 
 pub mod api;
+pub mod auth;
 pub mod cache;
 pub mod config;
 pub mod errors;

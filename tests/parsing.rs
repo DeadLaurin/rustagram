@@ -2,6 +2,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde_json::json;
 
+use rustagram::auth::safe_next;
 use rustagram::cache::TtlCache;
 use rustagram::config::load_settings;
 use rustagram::extractor::{parse_embed_html, EmbedState};
@@ -387,6 +388,11 @@ fn config_env_loading_and_validation() {
         "PROXIES",
         "COOKIE_FILE",
         "RUSTAGRAM_REQUEST_TIMEOUT",
+        "RUSTAGRAM_PASSWORD",
+        "APP_PASSWORD",
+        "IDLAPI_PASSWORD",
+        "RUSTAGRAM_SESSION_TTL_SECONDS",
+        "SESSION_TTL_SECONDS",
     ];
     let saved: Vec<(String, Option<String>)> = names
         .iter()
@@ -422,6 +428,16 @@ fn config_env_loading_and_validation() {
     std::env::set_var("PORT", "not-a-port");
     assert!(load_settings(None, true).is_err());
 
+    // Password-only mode is a valid alternative to API keys.
+    for name in ["API_KEYS", "PORT", "RUSTAGRAM_ALLOW_ANONYMOUS"] {
+        std::env::remove_var(name);
+    }
+    std::env::set_var("RUSTAGRAM_PASSWORD", "s3cret");
+    let password_settings = load_settings(None, true).unwrap();
+    assert_eq!(password_settings.password.as_deref(), Some("s3cret"));
+    assert!(password_settings.api_keys.is_empty());
+    std::env::remove_var("RUSTAGRAM_PASSWORD");
+
     // restore
     for (name, value) in saved {
         match value {
@@ -429,6 +445,16 @@ fn config_env_loading_and_validation() {
             None => std::env::remove_var(name),
         }
     }
+}
+
+#[test]
+fn safe_next_only_allows_same_origin_paths() {
+    assert_eq!(safe_next(Some("/ui")), "/ui");
+    assert_eq!(safe_next(Some("/ui?x=1")), "/ui?x=1");
+    assert_eq!(safe_next(Some("//evil.example")), "/ui");
+    assert_eq!(safe_next(Some("https://evil.example")), "/ui");
+    assert_eq!(safe_next(Some("\\\\evil")), "/ui");
+    assert_eq!(safe_next(None), "/ui");
 }
 
 #[test]
@@ -443,6 +469,9 @@ fn shipped_env_example_refuses_to_start_without_keys() {
         "IDLAPI_ALLOW_ANONYMOUS",
         "RUSTAGRAM_ALLOW_ANONYMOUS",
         "ALLOW_ANONYMOUS",
+        "RUSTAGRAM_PASSWORD",
+        "APP_PASSWORD",
+        "IDLAPI_PASSWORD",
     ]
     .iter()
     .map(|name| (name.to_string(), std::env::var(name).ok()))

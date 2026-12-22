@@ -26,6 +26,13 @@ fn settings() -> Settings {
     settings
 }
 
+fn password_settings() -> Settings {
+    let mut settings = Settings::default();
+    settings.password = Some("s3cret".to_string());
+    settings.headless_enabled = false;
+    settings
+}
+
 fn video_info() -> MediaInfo {
     MediaInfo {
         shortcode: SHORTCODE.into(),
@@ -105,6 +112,21 @@ fn get_req(uri: &str, headers: &[(&str, &str)]) -> Request<Body> {
         builder = builder.header(*name, *value);
     }
     let mut req = builder.body(Body::empty()).unwrap();
+    req.extensions_mut()
+        .insert(ConnectInfo(SocketAddr::from(([127, 0, 0, 1], 50000))));
+    req
+}
+
+fn post_form_req(uri: &str, headers: &[(&str, &str)], body: &str) -> Request<Body> {
+    let mut builder = Request::builder()
+        .method("POST")
+        .uri(uri)
+        .header("host", "testserver")
+        .header("content-type", "application/x-www-form-urlencoded");
+    for (name, value) in headers {
+        builder = builder.header(*name, *value);
+    }
+    let mut req = builder.body(Body::from(body.to_string())).unwrap();
     req.extensions_mut()
         .insert(ConnectInfo(SocketAddr::from(([127, 0, 0, 1], 50000))));
     req
@@ -479,6 +501,146 @@ async fn ui_embeds_key_only_for_loopback_requests() {
 }
 
 use axum::response::IntoResponse;
+
+#[tokio::test]
+async fn password_protects_ui_and_api_and_login_sets_a_session() {
+    let app = app_with(password_settings(), Some(video_info())).await;
+
+    // Health stays open for readiness checks, but says it is protected.
+    let health_res = app.clone().oneshot(get_req("/health", &[])).await.unwrap();
+    assert_eq!(health_res.status(), StatusCode::OK);
+    assert_eq!(body_json(health_res).await["password_protected"], true);
+
+    // UI and root redirect to the login page.
+    let ui = app
+        .clone()
+        .oneshot(get_req("/ui", &[("host", "127.0.0.1:3000")]))
+        .await
+        .unwrap();
+    assert_eq!(ui.status(), StatusCode::SEE_OTHER);
+    assert_eq!(ui.headers()[header::LOCATION], "/login?next=%2Fui");
+
+    let root = app.clone().oneshot(get_req("/", &[])).await.unwrap();
+    assert_eq!(root.status(), StatusCode::SEE_OTHER);
+
+    let login_page = app.clone().oneshot(get_req("/login?next=%2Fui", &[])).await.unwrap();
+    assert_eq!(login_page.status(), StatusCode::OK);
+    let html = String::from_utf8(
+        login_page.into_body().collect().await.unwrap().to_bytes().to_vec(),
+    )
+    .unwrap();
+    assert!(html.contains("name=\"password\""));
+    assert!(html.contains("action=\"/login\""));
+
+    // API requires password/session/API key.
+    let unauth = app
+        .clone()
+        .oneshot(get_req(&format!("/api/download?url={REEL}"), &[]))
+        .await
+        .unwrap();
+    assert_eq!(unauth.status(), StatusCode::UNAUTHORIZED);
+
+    // Password works as a query credential for API clients / Shortcuts.
+    let via_password = app
+        .clone()
+        .oneshot(get_req(
+            &format!("/api/download?url={REEL}&key=s3cret"),
+            &[],
+        ))
+        .await
+        .unwrap();
+    assert_eq!(via_password.status(), StatusCode::OK);
+
+    // Wrong password is rejected and does not set a cookie.
+    let bad = app
+        .clone()
+        .oneshot(post_form_req(
+            "/login",
+            &[("x-forwarded-proto", "https")],
+            "password=wrong&next=%2Fui",
+        ))
+        .await
+        .unwrap();
+    assert_eq!(bad.status(), StatusCode::UNAUTHORIZED);
+    assert!(!bad.headers().contains_key(header::SET_COOKIE));
+
+    // Correct password sets a secure cookie (forwarded HTTPS) and redirects.
+    let ok = app
+        .clone()
+        .oneshot(post_form_req(
+            "/login",
+            &[("x-forwarded-proto", "https")],
+            "password=s3cret&next=%2Fui",
+        ))
+        .await
+        .unwrap();
+    assert_eq!(ok.status(), StatusCode::SEE_OTHER);
+    assert_eq!(ok.headers()[header::LOCATION], "/ui");
+    let cookie_header = ok.headers()[header::SET_COOKIE].to_str().unwrap().to_string();
+    assert!(cookie_header.contains("rustagram_session="));
+    assert!(cookie_header.contains("HttpOnly"));
+    assert!(cookie_header.contains("Secure"));
+    let token = cookie_header
+        .split(';')
+        .next()
+        .unwrap()
+        .trim_start_matches("rustagram_session=")
+        .to_string();
+    let cookie = format!("rustagram_session={token}");
+
+    // Session unlocks the UI and API without a key.
+    let ui_ok = app
+        .clone()
+        .oneshot(get_req(
+            "/ui",
+            &[("host", "127.0.0.1:3000"), ("cookie", &cookie)],
+        ))
+        .await
+        .unwrap();
+    assert_eq!(ui_ok.status(), StatusCode::OK);
+
+    let api_ok = app
+        .clone()
+        .oneshot(get_req(
+            &format!("/api/download?url={REEL}"),
+            &[("cookie", &cookie)],
+        ))
+        .await
+        .unwrap();
+    assert_eq!(api_ok.status(), StatusCode::OK);
+
+    // Logout revokes the session.
+    let logout = app
+        .clone()
+        .oneshot(get_req("/logout", &[("cookie", &cookie)]))
+        .await
+        .unwrap();
+    assert_eq!(logout.status(), StatusCode::SEE_OTHER);
+    let after_logout = app
+        .clone()
+        .oneshot(get_req(
+            &format!("/api/download?url={REEL}"),
+            &[("cookie", &cookie)],
+        ))
+        .await
+        .unwrap();
+    assert_eq!(after_logout.status(), StatusCode::UNAUTHORIZED);
+}
+
+#[tokio::test]
+async fn password_mode_rejects_open_redirect_next() {
+    let app = app_with(password_settings(), Some(video_info())).await;
+    let res = app
+        .oneshot(post_form_req(
+            "/login",
+            &[],
+            "password=s3cret&next=https%3A%2F%2Fevil.example",
+        ))
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::SEE_OTHER);
+    assert_eq!(res.headers()[header::LOCATION], "/ui");
+}
 
 #[tokio::test]
 async fn typed_errors_map_to_uniform_bodies() {

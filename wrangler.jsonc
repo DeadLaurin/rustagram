@@ -1,0 +1,47 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "rustagram",
+  "main": "cloudflare/worker.js",
+  "compatibility_date": "2026-12-01",
+  "compatibility_flags": ["nodejs_compat"],
+  "observability": {
+    "enabled": true
+  },
+  "vars": {
+    "HOST": "0.0.0.0",
+    "PORT": "3000",
+    "RUSTAGRAM_HEADLESS": "1",
+    "HEADLESS_NO_SANDBOX": "1",
+    "RUSTAGRAM_HEADLESS_NO_SANDBOX": "1",
+    "CHROME_PATH": "/usr/bin/chromium",
+    "RUSTAGRAM_LOG_LEVEL": "info",
+    "RUSTAGRAM_MAX_CONCURRENCY": "4",
+    "RUSTAGRAM_HEADLESS_MAX_CONCURRENCY": "1",
+    "RUSTAGRAM_HEADLESS_TIMEOUT": "25"
+  },
+  "containers": [
+    {
+      "class_name": "RustagramContainer",
+      "scheduling_policy": "durable_object",
+      "images": {
+        "base": {
+          "dockerfile": "./Dockerfile"
+        }
+      }
+    }
+  ],
+  "durable_objects": {
+    "bindings": [
+      {
+        "class_name": "RustagramContainer",
+        "name": "RUSTAGRAM"
+      }
+    ]
+  },
+  "exports": {
+    "RustagramContainer": {
+      "type": "durable-object",
+      "storage": "sqlite"
+    }
+  }
+}

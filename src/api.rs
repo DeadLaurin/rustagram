@@ -7,15 +7,17 @@ use std::sync::Arc;
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use axum::extract::rejection::JsonRejection;
-use axum::extract::{ConnectInfo, Json, Query, State};
+use axum::extract::{ConnectInfo, Form, Json, Query, State};
 use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
 use axum::response::{Html, IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::Router;
 use futures_util::StreamExt;
+use serde::Deserialize;
 use serde_json::{json, Map, Value};
 use tokio::sync::Semaphore;
 
+use crate::auth::{self, SessionStore};
 use crate::cache::TtlCache;
 use crate::config::Settings;
 use crate::errors::ApiError;
@@ -34,6 +36,8 @@ pub struct AppState {
     pub extractor: Arc<Extractor>,
     pub cache: Arc<TtlCache>,
     pub limiter: Arc<RateLimiter>,
+    pub login_limiter: Arc<RateLimiter>,
+    pub sessions: Arc<SessionStore>,
     pub semaphore: Arc<Semaphore>,
     pub started_at: Instant,
 }
@@ -47,6 +51,8 @@ impl AppState {
             settings.cache_max_entries,
         ));
         let limiter = Arc::new(RateLimiter::new(settings.rate_limit_per_min, 4096));
+        let login_limiter = Arc::new(RateLimiter::new(20, 4096));
+        let sessions = Arc::new(SessionStore::new(settings.session_ttl_seconds));
         let semaphore = Arc::new(Semaphore::new(settings.max_concurrency.max(1)));
         Ok(Self {
             settings,
@@ -54,6 +60,8 @@ impl AppState {
             extractor,
             cache,
             limiter,
+            login_limiter,
+            sessions,
             semaphore,
             started_at: Instant::now(),
         })
@@ -67,6 +75,8 @@ impl AppState {
 pub fn create_router(state: Arc<AppState>) -> Router {
     Router::new()
         .route("/", get(index))
+        .route("/login", get(login_get).post(login_post))
+        .route("/logout", get(logout).post(logout))
         .route("/ui", get(test_console))
         .route("/health", get(health))
         .route("/api/download", post(download_post).get(download_get))
@@ -124,26 +134,54 @@ fn authorize(
     headers: &HeaderMap,
     query_key: Option<&str>,
 ) -> Result<String, ApiError> {
-    let principal = if !state.settings.api_keys.is_empty() {
-        let presented = presented_key(headers, query_key);
-        if presented.is_empty() {
-            return Err(ApiError::unauthorized());
+    let mut principal: Option<String> = None;
+    let mut rate_key: Option<String> = None;
+
+    if let Some(token) = auth::session_token(headers) {
+        if state.sessions.valid(&token) {
+            principal = Some("session".to_string());
+            rate_key = Some(format!("session:{token}"));
         }
-        let mut matched = false;
-        for candidate in &state.settings.api_keys {
-            if constant_time_eq(presented.as_bytes(), candidate.as_bytes()) {
-                matched = true;
+    }
+
+    if principal.is_none() {
+        let presented = presented_key(headers, query_key);
+        if let Some(password) = state.settings.password.as_deref() {
+            if !presented.is_empty()
+                && constant_time_eq(presented.as_bytes(), password.as_bytes())
+            {
+                principal = Some("password".to_string());
+                rate_key = Some("password".to_string());
             }
         }
-        if !matched {
-            return Err(ApiError::unauthorized());
+        if principal.is_none()
+            && !state.settings.api_keys.is_empty()
+            && !presented.is_empty()
+        {
+            let mut matched = false;
+            for candidate in &state.settings.api_keys {
+                if constant_time_eq(presented.as_bytes(), candidate.as_bytes()) {
+                    matched = true;
+                }
+            }
+            if matched {
+                principal = Some(presented.clone());
+                rate_key = Some(presented);
+            }
         }
-        presented
-    } else {
-        "anonymous".to_string()
-    };
+        if principal.is_none() {
+            if state.settings.password.is_none() && state.settings.api_keys.is_empty() {
+                principal = Some("anonymous".to_string());
+                rate_key = Some("anonymous".to_string());
+            } else {
+                return Err(ApiError::unauthorized());
+            }
+        }
+    }
 
-    let (allowed, retry_after) = state.limiter.check(&principal);
+    let principal = principal.unwrap_or_else(|| "anonymous".to_string());
+    let rate_key = rate_key.unwrap_or_else(|| principal.clone());
+    let (allowed, retry_after) = state.limiter.check(&rate_key);
     if !allowed {
         return Err(ApiError::rate_limited(
             format!(
@@ -244,9 +282,17 @@ pub fn build_payload(
 
 fn base_url(headers: &HeaderMap) -> String {
     let host = headers
-        .get(header::HOST)
+        .get("x-forwarded-host")
         .and_then(|v| v.to_str().ok())
+        .and_then(|s| s.split(',').next())
+        .map(str::trim)
         .filter(|s| !s.is_empty())
+        .or_else(|| {
+            headers
+                .get(header::HOST)
+                .and_then(|v| v.to_str().ok())
+                .filter(|s| !s.is_empty())
+        })
         .unwrap_or("127.0.0.1:3000");
     let scheme = headers
         .get("x-forwarded-proto")
@@ -332,7 +378,41 @@ fn is_loopback_ui_request(headers: &HeaderMap, peer: SocketAddr) -> bool {
     }
 }
 
-async fn index(State(state): State<Arc<AppState>>) -> Json<Value> {
+fn redirect_response(location: &str, status: StatusCode) -> Response {
+    let mut response = Response::new(axum::body::Body::empty());
+    *response.status_mut() = status;
+    if let Ok(value) = HeaderValue::from_str(location) {
+        response.headers_mut().insert(header::LOCATION, value);
+    }
+    response
+}
+
+fn html_response(html: String, status: StatusCode) -> Response {
+    let mut response = (status, Html(html)).into_response();
+    let headers = response.headers_mut();
+    headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    headers.insert(header::REFERRER_POLICY, HeaderValue::from_static("no-referrer"));
+    headers.insert("x-content-type-options", HeaderValue::from_static("nosniff"));
+    response
+}
+
+fn has_ui_access(state: &AppState, headers: &HeaderMap) -> bool {
+    if state.settings.password.is_none() {
+        return true;
+    }
+    auth::session_token(headers)
+        .map(|token| state.sessions.valid(&token))
+        .unwrap_or(false)
+}
+
+fn login_redirect() -> Response {
+    redirect_response("/login?next=%2Fui", StatusCode::SEE_OTHER)
+}
+
+async fn index(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Response {
+    if state.settings.password.is_some() && !has_ui_access(&state, &headers) {
+        return login_redirect();
+    }
     Json(json!({
         "name": "Rustagram",
         "version": VERSION,
@@ -348,8 +428,10 @@ async fn index(State(state): State<Arc<AppState>>) -> Json<Value> {
             "GET  /health": "health, no auth"
         },
         "auth": "x-api-key header, Authorization: Bearer, or ?key= for header-less clients",
+        "password_protected": state.settings.password.is_some(),
         "test_console": if state.settings.enable_ui { Some("/ui") } else { None }
     }))
+    .into_response()
 }
 
 async fn test_console(
@@ -362,6 +444,9 @@ async fn test_console(
             "The test console is disabled (RUSTAGRAM_ENABLE_UI=0).",
         ));
     }
+    if !has_ui_access(&state, &headers) {
+        return Ok(login_redirect());
+    }
     let mut embedded = String::new();
     if state.settings.embed_ui_key
         && !state.settings.api_keys.is_empty()
@@ -370,15 +455,83 @@ async fn test_console(
         embedded = state.settings.api_keys[0].clone();
     }
     let html = render_console(&embedded);
-    let mut response = Html(html).into_response();
-    let h = response.headers_mut();
-    h.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
-    h.insert(header::REFERRER_POLICY, HeaderValue::from_static("no-referrer"));
-    h.insert(
-        "x-content-type-options",
-        HeaderValue::from_static("nosniff"),
-    );
-    Ok(response)
+    Ok(html_response(html, StatusCode::OK))
+}
+
+#[derive(Debug, Deserialize)]
+struct LoginForm {
+    #[serde(default)]
+    password: String,
+    #[serde(default)]
+    next: Option<String>,
+}
+
+async fn login_get(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Query(query): Query<HashMap<String, String>>,
+) -> Response {
+    if state.settings.password.is_none() {
+        return redirect_response("/ui", StatusCode::SEE_OTHER);
+    }
+    let next = auth::safe_next(query.get("next").map(String::as_str));
+    if has_ui_access(&state, &headers) {
+        return redirect_response(&next, StatusCode::SEE_OTHER);
+    }
+    html_response(auth::render_login(&next, None), StatusCode::OK)
+}
+
+async fn login_post(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    Form(form): Form<LoginForm>,
+) -> Response {
+    let Some(configured) = state.settings.password.as_deref() else {
+        return redirect_response("/ui", StatusCode::SEE_OTHER);
+    };
+    let next = auth::safe_next(form.next.as_deref());
+    let client_ip = headers
+        .get("cf-connecting-ip")
+        .and_then(|v| v.to_str().ok())
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| peer.ip().to_string());
+    let (allowed, _) = state.login_limiter.check(&format!("login:{client_ip}"));
+    if !allowed {
+        return html_response(
+            auth::render_login(&next, Some("Too many attempts. Try again in a minute.")),
+            StatusCode::TOO_MANY_REQUESTS,
+        );
+    }
+    let valid = !form.password.is_empty()
+        && constant_time_eq(form.password.as_bytes(), configured.as_bytes());
+    if !valid {
+        tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+        return html_response(
+            auth::render_login(&next, Some("Incorrect password.")),
+            StatusCode::UNAUTHORIZED,
+        );
+    }
+    let token = state.sessions.create();
+    let secure = auth::request_is_https(&headers);
+    let cookie = auth::session_cookie(&token, state.settings.session_ttl_seconds, secure);
+    let mut response = redirect_response(&next, StatusCode::SEE_OTHER);
+    if let Ok(value) = HeaderValue::from_str(&cookie) {
+        response.headers_mut().insert(header::SET_COOKIE, value);
+    }
+    response
+}
+
+async fn logout(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Response {
+    if let Some(token) = auth::session_token(&headers) {
+        state.sessions.revoke(&token);
+    }
+    let mut response = redirect_response("/login", StatusCode::SEE_OTHER);
+    if let Ok(value) = HeaderValue::from_str(&auth::clear_cookie()) {
+        response.headers_mut().insert(header::SET_COOKIE, value);
+    }
+    response
 }
 
 async fn health(State(state): State<Arc<AppState>>) -> Json<Value> {
@@ -391,6 +544,7 @@ async fn health(State(state): State<Arc<AppState>>) -> Json<Value> {
         "user_agents": state.settings.effective_user_agents().len(),
         "proxies": state.settings.proxies.len(),
         "cookie_session": state.settings.cookie_file.is_some(),
+        "password_protected": state.settings.password.is_some(),
         "headless": {
             "enabled": state.settings.headless_enabled,
             "available": state.extractor.headless_available(),

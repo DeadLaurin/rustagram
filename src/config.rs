@@ -23,6 +23,8 @@ pub struct Settings {
     pub host: String,
     pub port: u16,
     pub api_keys: Vec<String>,
+    pub password: Option<String>,
+    pub session_ttl_seconds: u64,
     pub allow_anonymous: bool,
     pub cache_ttl_seconds: u64,
     pub cache_max_entries: usize,
@@ -52,6 +54,8 @@ impl Default for Settings {
             host: DEFAULT_HOST.into(),
             port: DEFAULT_PORT,
             api_keys: Vec::new(),
+            password: None,
+            session_ttl_seconds: 2_592_000,
             allow_anonymous: false,
             cache_ttl_seconds: DEFAULT_CACHE_TTL,
             cache_max_entries: 2048,
@@ -86,11 +90,15 @@ impl Settings {
     }
 
     pub fn validate(&self, require_keys: bool) -> Result<(), String> {
-        if require_keys && self.api_keys.is_empty() && !self.allow_anonymous {
+        if require_keys
+            && self.api_keys.is_empty()
+            && self.password.is_none()
+            && !self.allow_anonymous
+        {
             return Err(
-                "No API_KEYS configured. Set API_KEYS to one or more comma-separated keys \
-                 (see `rustagram keygen`), or set RUSTAGRAM_ALLOW_ANONYMOUS=1 to run without \
-                 authentication."
+                "No authentication configured. Set API_KEYS to one or more comma-separated \
+                 keys (see `rustagram keygen`), set RUSTAGRAM_PASSWORD for password login, \
+                 or set RUSTAGRAM_ALLOW_ANONYMOUS=1 to run without authentication."
                     .into(),
             );
         }
@@ -105,6 +113,9 @@ impl Settings {
         }
         if self.request_timeout <= 0.0 {
             return Err("RUSTAGRAM_REQUEST_TIMEOUT must be > 0".into());
+        }
+        if self.session_ttl_seconds < 60 {
+            return Err("RUSTAGRAM_SESSION_TTL_SECONDS must be >= 60".into());
         }
         if self.headless_timeout <= 0.0 {
             return Err("RUSTAGRAM_HEADLESS_TIMEOUT must be > 0".into());
@@ -213,6 +224,11 @@ pub fn load_settings(env_file: Option<&Path>, require_keys: bool) -> Result<Sett
         host: env.string(&["HOST", "IDLAPI_HOST", "RUSTAGRAM_HOST"], DEFAULT_HOST),
         port: env.int(&["PORT", "IDLAPI_PORT", "RUSTAGRAM_PORT"], DEFAULT_PORT)?,
         api_keys: env.list(&["API_KEYS", "IDLAPI_API_KEYS", "RUSTAGRAM_API_KEYS"]),
+        password: env.first(&["RUSTAGRAM_PASSWORD", "APP_PASSWORD", "IDLAPI_PASSWORD"]),
+        session_ttl_seconds: env.int(
+            &["RUSTAGRAM_SESSION_TTL_SECONDS", "SESSION_TTL_SECONDS"],
+            2_592_000_u64,
+        )?,
         allow_anonymous: env.boolean(
             &[
                 "RUSTAGRAM_ALLOW_ANONYMOUS",
@@ -327,6 +343,7 @@ pub fn redacted(settings: &Settings) -> serde_json::Value {
         "host": settings.host,
         "port": settings.port,
         "api_keys": if settings.api_keys.is_empty() { "none (anonymous)".to_string() } else { format!("{} key(s)", settings.api_keys.len()) },
+        "password_protected": settings.password.is_some(),
         "cache_ttl_seconds": settings.cache_ttl_seconds,
         "rate_limit_per_min": settings.rate_limit_per_min,
         "max_concurrency": settings.max_concurrency,

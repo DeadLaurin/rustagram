@@ -6,6 +6,7 @@ target/
 .env
 .env.*
 !.env.example
+.dev.vars
 cookies.txt
 
 # VCS / editor noise
@@ -15,11 +16,19 @@ cookies.txt
 .vscode/
 .DS_Store
 
+# Node / Cloudflare / CI
+node_modules/
+.wrangler/
+package.json
+package-lock.json
+wrangler.jsonc
+cloudflare/
+.github/
+
 # Not needed in the image build context
 tests/
 deploy/
 install.sh
 docker-compose.yml
-Dockerfile
 README.md
 LICENSE
