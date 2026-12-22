@@ -165,23 +165,25 @@ const LOGIN_HTML: &str = r##"<!doctype html>
 <meta name="theme-color" content="#0b0d0c">
 <title>Sign in · Rustagram</title>
 <style>
-  :root { color-scheme: dark; --bg:#0b0d0c; --panel:#121613; --border:#243029; --text:#eef5f0; --muted:#93a39a; --accent:#16a34a; --accent-hover:#128a3e; --danger:#f87171; }
+  :root { color-scheme: dark; --bg-deep:#07080d; --bg:#0b0d14; --panel:#11141c; --raised:#1a1e28; --border:rgba(238,240,245,.08); --border-strong:rgba(238,240,245,.16); --text:#eef0f5; --secondary:#a3a9b8; --muted:#7a8296; --accent:#16a34a; --danger:#e5484d; --ease:cubic-bezier(0.22,1,0.36,1); }
   * { box-sizing: border-box; }
-  html, body { margin:0; min-height:100%; background:var(--bg); color:var(--text); font-family: ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif; }
-  body { display:grid; place-items:center; padding:24px; background: radial-gradient(55% 40% at 50% 0%, rgba(22,163,74,.16), transparent 70%); }
-  main { width:100%; max-width:380px; background:var(--panel); border:1px solid var(--border); border-radius:18px; padding:28px 24px; box-shadow:0 24px 60px -30px rgba(0,0,0,.8); }
-  .brand { display:flex; align-items:center; gap:10px; margin-bottom:20px; }
-  .mark { width:36px; height:36px; border-radius:10px; background:var(--accent); display:grid; place-items:center; font-weight:700; color:#fff; font-size:20px; }
-  h1 { font-size:20px; margin:0; letter-spacing:-.02em; }
-  p { margin:0 0 16px; color:var(--muted); font-size:14px; line-height:1.5; }
-  label { display:block; font-size:12px; font-weight:600; color:var(--muted); margin-bottom:6px; letter-spacing:.02em; }
-  input[type=password] { width:100%; min-height:46px; padding:10px 12px; border-radius:10px; border:1px solid var(--border); background:#0d110e; color:var(--text); font:inherit; font-size:16px; }
-  input[type=password]:focus-visible { outline:2px solid var(--accent); outline-offset:2px; border-color:transparent; }
-  button { width:100%; min-height:46px; margin-top:14px; border:0; border-radius:10px; background:var(--accent); color:#fff; font:inherit; font-weight:600; cursor:pointer; }
-  button:hover { background:var(--accent-hover); }
-  button:focus-visible { outline:2px solid #fff; outline-offset:2px; }
-  .error { color:var(--danger); background:rgba(248,113,113,.08); border:1px solid rgba(248,113,113,.25); border-radius:10px; padding:10px 12px; font-size:13px; }
-  .foot { margin-top:18px; margin-bottom:0; font-size:12px; color:var(--muted); text-align:center; }
+  html, body { margin:0; min-height:100%; background:var(--bg); color:var(--text); font-family: ui-sans-serif, -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", Roboto, Helvetica, Arial, sans-serif; }
+  body { display:grid; place-items:center; padding:24px; font-size:15px; line-height:1.5; -webkit-font-smoothing:antialiased; }
+  main { width:100%; max-width:400px; background:var(--panel); border:1px solid var(--border); border-radius:16px; padding:32px 24px; }
+  .brand { display:flex; align-items:center; gap:12px; margin-bottom:24px; }
+  .mark { width:32px; height:32px; border-radius:8px; background:var(--accent); display:grid; place-items:center; font-weight:500; color:#fff; font-size:17px; }
+  h1 { font-size:20px; line-height:28px; margin:0; font-weight:500; }
+  p { margin:0 0 20px; color:var(--secondary); font-size:14px; line-height:22px; }
+  label { display:block; font-size:13px; font-weight:500; line-height:20px; color:var(--secondary); margin-bottom:8px; }
+  input[type=password] { width:100%; min-height:44px; padding:8px 12px; border-radius:8px; border:1px solid var(--border-strong); background:var(--bg-deep); color:var(--text); font:inherit; font-size:16px; }
+  input[type=password]:focus-visible { outline:2px solid var(--accent); outline-offset:1px; border-color:var(--accent); }
+  button { width:100%; min-height:44px; margin-top:16px; border:0; border-radius:8px; background:var(--text); color:var(--bg-deep); font:inherit; font-weight:500; cursor:pointer; transition:background-color 160ms var(--ease), transform 120ms var(--ease); }
+  button:hover { background:#dfe3ea; }
+  button:active { transform:scale(0.98); }
+  button:focus-visible { outline:2px solid var(--accent); outline-offset:2px; }
+  .error { color:var(--danger); border-left:2px solid var(--danger); padding:8px 12px; margin-bottom:16px; font-size:13px; line-height:20px; }
+  .foot { margin-top:24px; margin-bottom:0; font-size:12px; line-height:16px; color:var(--muted); text-align:center; }
+  .foot code { font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; font-size:12px; }
 </style>
 </head>
 <body>
